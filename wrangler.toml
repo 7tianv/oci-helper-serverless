@@ -1,13 +1,17 @@
 name = "oci-helper-serverless"
-main = "dist/index.js"
+main = ".wrangler/key-view/worker.mjs"
 compatibility_date = "2026-09-01"
 compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "node key-view/build.mjs"
+watch_dir = ["key-view", "dist", "web-dist"]
 
 [observability]
 enabled = true
 
 [assets]
-directory = "web-dist"
+directory = ".wrangler/key-view/web"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
