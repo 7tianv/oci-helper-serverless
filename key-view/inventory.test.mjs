@@ -63,7 +63,7 @@ test('reads additional domains in child compartments, pages SCIM, excludes raw k
     listCompartments:async q=>q.page?page([{id:'nested'}]):page([],'more'),
     listDomains:async q=>q.compartmentId==='nested'
       ?page([{id:'d1',displayName:'Dev',url:'https://demo.example.com/'}])
-      :page([{id:'d0',isDefault:true,url:'https://default.example.com/'}])};
+      :page([{id:'d0',type:'DEFAULT',url:'https://default.example.com/'}])};
   const data = await inventory({identity}, cfg, (_,url)=>{
     assert.equal(url,'https://demo.example.com');
     return {listApiKeys:async ({startIndex,attributes})=>{
@@ -87,8 +87,9 @@ test('rejects repeated page tokens and continues to report results as partial',a
 });
 
 test('read-only route uses stored configuration, never returns raw errors',async ()=>{
-  let run;
-  const app = {get(path, fn){assert.equal(path,'/api/cfgs/:id/iam/api-keys');run=fn;}};
+  const handlers = new Map();
+  const app = {get(path, fn){handlers.set(path, fn);}};
+  const run = ctx => handlers.get('/api/cfgs/:id/iam/api-keys')(ctx);
   let selected;
   registerKeyInventory(app,{
     getCfg:async (_,id)=>{assert.equal(id,'demo');return selected;},
@@ -96,13 +97,16 @@ test('read-only route uses stored configuration, never returns raw errors',async
   });
   const ctx={req:{param:()=> 'demo'},header:(name,value)=>{assert.equal(name,'Cache-Control');assert.match(value,/no-store/);},
     json:(body,status=200)=>({body,status})};
-  assert.equal((await run(ctx)).status,404);
+  assert.deepEqual([...handlers.keys()],['api-keys','domains','domains/:domainId'].map(p=>'/api/cfgs/:id/iam/'+p));
+  for (const handler of handlers.values()) assert.equal((await handler(ctx)).status,404);
   selected=cfg;
   assert.deepEqual(await run(ctx),{status:200,body:{items:[],warnings:[]}});
   registerKeyInventory(app,{getCfg:forbidden});
-  const response=await run(ctx);
-  assert.equal(response.status,502);
-  assert.doesNotMatch(JSON.stringify(response),/MUST_NOT_LEAK/);
+  for (const handler of handlers.values()) {
+    const response=await handler(ctx);
+    assert.equal(response.status,502);
+    assert.doesNotMatch(JSON.stringify(response),/MUST_NOT_LEAK/);
+  }
 });
 
 test('built Worker enforces the same login requirement as the tenant route',async()=>{
@@ -111,22 +115,24 @@ test('built Worker enforces the same login requirement as the tenant route',asyn
   const env={DB:{prepare:()=>statement,batch:async()=>[]},KEY_SECRET:'test-only',
     AUTH_SECRET:'test-only', AUTH_PASSWORD:'test-only'};
   const get=(path,init)=>worker.fetch(new Request('https://test.invalid'+path,init),env,{waitUntil(){}});
-  const path='/api/cfgs/demo/iam/api-keys';
-  assert.equal((await get(path)).status,401);
+  const paths=['api-keys','domains','domains/demo?compartment=root'].map(p=>'/api/cfgs/demo/iam/'+p);
+  for (const path of paths) assert.equal((await get(path)).status,401);
   const login=await get('/api/login',{method:'POST',body:JSON.stringify({password:env.AUTH_PASSWORD})});
   const {token}=await login.json();
   const headers={authorization:'Bearer '+token};
-  const response=await get(path,{headers});
-  assert.equal(response.status,404);
-  assert.match(response.headers.get('Cache-Control'),/no-store/);
-  assert.equal((await get(path,{headers,method:'POST'})).status,404);
+  for (const path of paths) {
+    const response=await get(path,{headers});
+    assert.equal(response.status,404);
+    assert.match(response.headers.get('Cache-Control'),/no-store/);
+    assert.equal((await get(path,{headers,method:'POST'})).status,404);
+  }
 });
 
 test('large default domains use SCIM rather than one request for every user', async () => {
   const users=Array.from({length:77}, (_,i)=>({id:'user'+i}));
   let calls=0;
   const identity={...base,listUsers:async()=>page(users),
-    listDomains:async()=>page([{id:'d',isDefault:true,url:'https://main.example.com'}]),
+    listDomains:async()=>page([{id:'d',type:'DEFAULT',url:'https://main.example.com'}]),
     listApiKeys:async()=>{ calls++; return page([{fingerprint:'aa:01',lifecycleState:'ACTIVE'}]); }};
   const data=await inventory({identity}, cfg, ()=>({listApiKeys:async()=>({apiKeys:{
     totalResults:2,resources:[{user:{ocid:'alice'},fingerprint:'aa:01'},
